@@ -1,4 +1,4 @@
-name: AstroLife Android signed update
+name: AstroLife Android security review
 on:
   workflow_dispatch:
   push:
@@ -6,22 +6,16 @@ on:
     paths:
       - 'app/**'
       - 'tests/**'
-      - '*.gradle.kts'
-      - 'gradle.properties'
-      - '.github/workflows/android.yml'
       - 'release-tools/**'
 permissions:
   contents: read
 concurrency:
-  group: astrolife-android-release
+  group: astrolife-security-review
   cancel-in-progress: false
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  diagnostic:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,7 +24,7 @@ jobs:
       - name: JavaScript regression tests
         run: node --test tests/*.test.cjs
       - name: Release manifest tests
-        run: python3 -m unittest discover -s release-tools -p "test_*.py"
+        run: python3 -m unittest discover -s release-tools -p 'test_*.py'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -41,73 +35,57 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Set increasing Android build number
-        shell: bash
+      - name: Build number
         run: echo "ASTROLIFE_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - name: Android unit tests
         run: gradle --no-daemon :app:testReleaseUnitTest
-      - name: Build signed APK
+      - name: Build diagnostic APK
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ASTROLIFE_KEYSTORE_BASE64 }}
           ASTROLIFE_KEYSTORE_PASSWORD: ${{ secrets.ASTROLIFE_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "$KEYSTORE_B64" || -z "$ASTROLIFE_KEYSTORE_PASSWORD" ]]; then
-            echo '::error::Configure the two AstroLife signing secrets before publishing.'
-            exit 1
-          fi
+          test -n "$KEYSTORE_B64" && test -n "$ASTROLIFE_KEYSTORE_PASSWORD"
           umask 077
           export ASTROLIFE_KEYSTORE_FILE="$RUNNER_TEMP/astrolife-signing.p12"
           trap 'rm -f "$ASTROLIFE_KEYSTORE_FILE"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$ASTROLIFE_KEYSTORE_FILE"
           unset KEYSTORE_B64
           gradle --no-daemon :app:assembleRelease
-      - name: Verify signature, package and version; create update manifest
-        shell: bash
+      - name: Verify APK and permissions
         run: |
           set -euo pipefail
           mkdir -p release-out
           cp app/build/outputs/apk/release/app-release.apk release-out/AstroLife.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs release-out/AstroLife.apk
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging release-out/AstroLife.apk > "$RUNNER_TEMP/badging.txt"
-          python3 release-tools/make_manifest.py "$RUNNER_TEMP/badging.txt" release-out "$ASTROLIFE_VERSION_CODE"
-      - name: Save tested release files
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions release-out/AstroLife.apk | tee release-out/permissions.txt
+          if grep -E 'REQUEST_INSTALL_PACKAGES|POST_NOTIFICATIONS|RECEIVE_BOOT_COMPLETED|FOREGROUND_SERVICE|WAKE_LOCK' release-out/permissions.txt; then exit 1; fi
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android 16 startup smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash release-tools/smoke_android.sh
+      - name: Save diagnostic logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AstroLife-signed-APK
-          path: release-out/
+          name: AstroLife-Android-diagnostic-logs
+          path: |
+            qa-android/
+            release-out/permissions.txt
+          if-no-files-found: warn
+      - name: Save candidate for security review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: AstroLife-diagnostic-APK-NOT-FOR-DISTRIBUTION
+          path: release-out/AstroLife.apk
           if-no-files-found: error
-      - name: Publish GitHub release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="build-$ASTROLIFE_VERSION_CODE"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo '::error::This build already exists. Start a new workflow run instead of rerunning a published build.'
-            exit 1
-          fi
-          latest=$(gh release list --limit 100 --json tagName,isDraft,isPrerelease --jq '[.[] | select(.isDraft == false and .isPrerelease == false) | .tagName | select(test("^build-[0-9]+$")) | sub("^build-"; "") | tonumber] | max // 0')
-          if (( latest >= ASTROLIFE_VERSION_CODE )); then
-            echo '::error::A newer or equal build is already published. Refusing downgrade.'
-            exit 1
-          fi
-          if [[ $(gh repo view --json visibility --jq .visibility) != PUBLIC ]]; then
-            echo '::error::In-app download requires a public releases repository. No token is embedded in the app.'
-            exit 1
-          fi
-          if (( latest > 0 )); then
-            mkdir -p "$RUNNER_TEMP/previous-apk"
-            gh release download "build-$latest" --pattern AstroLife.apk --dir "$RUNNER_TEMP/previous-apk"
-            signer() { "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$1" | grep 'certificate SHA-256 digest:' | sort; }
-            previous_signer=$(signer "$RUNNER_TEMP/previous-apk/AstroLife.apk")
-            current_signer=$(signer release-out/AstroLife.apk)
-            if [[ -z "$previous_signer" || "$previous_signer" != "$current_signer" ]]; then
-              echo '::error::Signing certificate changed. Refusing to publish an incompatible APK.'
-              exit 1
-            fi
-          fi
-          gh release create "$tag" --target "$GITHUB_SHA" --title "AstroLife 0.3.5 • build $ASTROLIFE_VERSION_CODE" --notes-file release-tools/CHANGELOG_RU.md --draft release-out/AstroLife.apk release-out/update.json
-          gh release edit "$tag" --draft=false --latest
