@@ -18,5 +18,25 @@ internal object UpdatePolicy {
         require(code in 1..MAX_CODE)
         return "$REPO/download/build-$code/AstroLife.apk"
     }
+    const val MANIFEST = "$REPO/latest/download/update.json"
+    data class Release(val code: Long, val size: Long, val sha256: String)
+    fun release(schema: Any?, pkg: Any?, version: Any?, code: Any?, size: Any?, hash: Any?): Release? {
+        if (exactInteger(schema) != 1L || pkg != "com.astrolife.app" || version != "0.3.5") return null
+        val c = exactInteger(code) ?: return null
+        val s = exactInteger(size) ?: return null
+        val h = hash as? String ?: return null
+        return if (valid(c, s, h)) Release(c, s, h) else null
+    }
+    fun manifestUrlAllowed(value: String): Boolean {
+        if (!permittedUrl(value)) return false
+        val u = URI(value)
+        if (u.host != "github.com") return true
+        return u.rawQuery == null && (value == MANIFEST ||
+            u.rawPath.matches(Regex("/mishaulbutov1-ctrl/AstroLife/releases/download/build-[0-9]{1,10}/update[.]json")))
+    }
+    fun releasePage(code: Long): String {
+        require(code in 1..MAX_CODE)
+        return "$REPO/tag/build-$code"
+    }
     fun sameSigners(installed: Set<String>, candidate: Set<String>): Boolean = installed.isNotEmpty() && installed == candidate
 }

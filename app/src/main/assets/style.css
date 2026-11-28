@@ -8,3 +8,7 @@ body{--sign:#392650;--daily:#202e55;background:radial-gradient(ellipse at 75% 4%
 .kitchen-check{display:flex;align-items:center;gap:8px}.kitchen-check input{width:auto;margin:0;min-width:20px;min-height:20px}.card li{margin:5px 0;overflow-wrap:anywhere}
 
 .kitchen-nutrition{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid #495270;border-radius:12px;margin:8px 0}.kitchen-nutrition strong{color:var(--gold);font-size:19px}.kitchen-nutrition span{color:var(--muted);font-size:13px}.kitchen-table td:nth-child(n+2),.kitchen-table th:nth-child(n+2){text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.kitchen-table td:first-child{overflow-wrap:anywhere}
+
+.dailyScenario{padding:10px 0 5px}.dailyScenario+.dailyScenario{border-top:1px solid rgba(164,177,220,.2)}.dailyScenario strong{font-size:.92em;color:var(--gold,#e8c995)}.dailyScenario .muted{overflow-wrap:anywhere}
+
+#updateNotice[hidden]{display:none}#updateNotice{max-width:728px;margin:6px auto;padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--card);border:1px solid var(--gold);border-radius:12px;color:var(--gold);font-size:13px}#updateNotice button{padding:7px 10px}

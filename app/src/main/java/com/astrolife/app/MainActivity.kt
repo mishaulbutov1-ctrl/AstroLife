@@ -106,6 +106,49 @@ private fun request(base: String, path: String, body: String? = null): String {
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private var startupReady = false
+    private var updateChecking = false
+    private var updateForeground = false
+    private var updateRelease: UpdatePolicy.Release? = null
+    private val updateSchedule = AutoUpdateSchedule()
+    private val updateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val updateExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val updateTick = object : Runnable {
+        override fun run() {
+            if (!updateForeground || isFinishing || isDestroyed || !autoUpdateEnabled()) return
+            if (updateSchedule.due(android.os.SystemClock.elapsedRealtime(), startupReady,
+                    updateForeground, autoUpdateEnabled(), onlineForUpdates(), updateChecking)) {
+                checkForUpdates(false)
+            }
+            updateHandler.postDelayed(this, 60_000L)
+        }
+    }
+    private fun autoUpdateEnabled() = prefs(this).getBoolean("auto_update_check", true)
+    private fun onlineForUpdates() = try { hasNetwork() } catch (_: Exception) { false }
+    private fun scheduleUpdateCheck() {
+        updateHandler.removeCallbacks(updateTick)
+        if (startupReady && updateForeground && autoUpdateEnabled() && !isFinishing && !isDestroyed)
+            updateHandler.postDelayed(updateTick, 4_000L)
+    }
+    private fun installedBuild(): Long = packageManager.getPackageInfo(packageName, 0).let {
+        if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong()
+    }
+    private fun showUpdateNotice() {
+        if (!startupReady || !updateForeground || isFinishing || isDestroyed || !::web.isInitialized) return
+        val code = if (autoUpdateEnabled()) updateRelease?.code ?: 0L else 0L
+        // Only a validated numeric value crosses the JS bridge; no remote strings or URLs.
+        web.evaluateJavascript("if(window.astroUpdateNotice)window.astroUpdateNotice($code)", null)
+    }
+    override fun onResume() {
+        super.onResume()
+        updateForeground = true
+        showUpdateNotice()
+        scheduleUpdateCheck()
+    }
+    override fun onPause() {
+        updateForeground = false
+        updateHandler.removeCallbacks(updateTick)
+        super.onPause()
+    }
     private var tts: TextToSpeech? = null
     private val networkExecutor = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(2))
     private val requestLock = Any()
@@ -167,6 +210,8 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         synchronized(requestLock) { destroyed = true; requests.clear() }
+        updateHandler.removeCallbacks(updateTick)
+        updateExecutor.shutdownNow()
         networkExecutor.shutdownNow()
         tts?.stop(); tts?.shutdown()
         if (::web.isInitialized) {
@@ -176,12 +221,72 @@ class MainActivity : Activity() {
         }
         super.onDestroy()
     }
+    private fun checkForUpdates(manual: Boolean) {
+        if (!startupReady || !updateForeground || isDestroyed || isFinishing) return
+        fun inform(text: String) {
+            if (manual) AlertDialog.Builder(this).setTitle("Обновления").setMessage(text).setPositiveButton("OK", null).show()
+        }
+        if (updateChecking) { inform("Проверка уже выполняется. Повторите позже."); return }
+        if (!onlineForUpdates()) { inform("Нет интернета. Локальные функции доступны."); return }
+        val installed = try { installedBuild() } catch (_: Exception) { inform("Не удалось определить номер сборки."); return }
+        updateChecking = true
+        val progress = if (manual) AlertDialog.Builder(this).setTitle("Обновления")
+            .setMessage("Проверяем опубликованные выпуски… Установленная сборка: $installed")
+            .setPositiveButton("Закрыть", null).create().also { it.show() } else null
+        try {
+            updateExecutor.execute {
+                val result = runCatching { AppUpdater.check() }
+                runOnUiThread finish@{
+                    updateChecking = false
+                    if (isDestroyed || isFinishing) return@finish
+                    updateSchedule.record(android.os.SystemClock.elapsedRealtime(), result.isSuccess)
+                    val release = result.getOrNull()
+                    updateRelease = release?.takeIf { UpdatePolicy.newer(it.code, installed) }
+                    showUpdateNotice()
+                    if (!manual || progress?.isShowing != true) return@finish
+                    progress.dismiss()
+                    if (!updateForeground) return@finish
+                    val dialog = AlertDialog.Builder(this).setTitle("Обновления AstroLife")
+                    when {
+                        result.isFailure -> dialog.setMessage("Не удалось проверить обновления. Попробуйте позже. Установленная сборка: $installed")
+                        release == null -> dialog.setMessage("Опубликованных обновлений пока нет. Установленная сборка: $installed")
+                        !UpdatePolicy.newer(release.code, installed) -> dialog.setMessage("Более новой сборки нет. Установленная сборка: $installed")
+                        else -> dialog.setMessage("Доступна сборка ${release.code} (0.3.5). Размер: ${release.size} байт. Откроется официальный выпуск GitHub. Скачивание и установка — с вашего согласия. Не отключайте Play Защиту.")
+                            .setNeutralButton("Открыть выпуск") { _, _ -> openRelease(release.code) }
+                    }
+                    dialog.setPositiveButton("OK", null).show()
+                }
+            }
+        } catch (_: Exception) {
+            updateChecking = false
+            updateSchedule.record(android.os.SystemClock.elapsedRealtime(), false)
+            progress?.dismiss()
+            inform("Сеть занята. Повторите проверку позже.")
+        }
+    }
+    private fun openRelease(code: Long) {
+        if (!updateForeground || isFinishing || isDestroyed) return
+        try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(UpdatePolicy.releasePage(code))).addCategory(Intent.CATEGORY_BROWSABLE)) }
+        catch (_: Exception) { AlertDialog.Builder(this).setMessage("Не найден браузер для открытия GitHub.").setPositiveButton("OK", null).show() }
+    }
     inner class Bridge {
-        @JavascriptInterface fun checkUpdates() { runOnUiThread {
-            if (!isDestroyed && !isFinishing) AlertDialog.Builder(this@MainActivity)
-                .setTitle("Обновления временно приостановлены")
-                .setMessage("Выпуск проверяется. Установка обновлений возобновится после проверки безопасности.")
-                .setPositiveButton("OK", null).show()
+        @JavascriptInterface fun checkUpdates() { runOnUiThread { checkForUpdates(true) } }
+        @JavascriptInterface fun openAvailableUpdate() { runOnUiThread {
+            // Revalidate using the fixed manifest before opening a release that may have been withdrawn.
+            checkForUpdates(true)
+        } }
+        @JavascriptInterface fun updateSettings() { runOnUiThread {
+            if (!updateForeground || isDestroyed || isFinishing) return@runOnUiThread
+            AlertDialog.Builder(this@MainActivity).setTitle("Автоматическая проверка обновлений")
+                .setMessage(if (autoUpdateEnabled()) "Включена. Проверка только при открытом приложении, без фоновой установки." else "Выключена. Ручная проверка остаётся доступной.")
+                .setPositiveButton(if (autoUpdateEnabled()) "Выключить" else "Включить") { _, _ ->
+                    val enabled = !autoUpdateEnabled()
+                    prefs(this@MainActivity).edit().putBoolean("auto_update_check", enabled).apply()
+                    updateSchedule.reset()
+                    if (!enabled) updateRelease = null
+                    showUpdateNotice()
+                    scheduleUpdateCheck()
+                }.setNegativeButton("Закрыть", null).show()
         } }
         @JavascriptInterface fun markReady() { runOnUiThread {
             if (!startupReady && !isDestroyed && !isFinishing) {
@@ -189,6 +294,7 @@ class MainActivity : Activity() {
                 android.util.Log.i("AstroLifeStartup", "UI_READY")
                 try { tts = TextToSpeech(this@MainActivity) { status -> speechReady = status == TextToSpeech.SUCCESS } }
                 catch (e: Exception) { android.util.Log.w("AstroLifeStartup", "TTS unavailable", e) }
+                scheduleUpdateCheck()
             }
         } }
         @JavascriptInterface fun voices(): String {

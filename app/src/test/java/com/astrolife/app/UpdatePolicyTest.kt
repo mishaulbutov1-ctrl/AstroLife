@@ -21,4 +21,21 @@ class UpdatePolicyTest {
         assertFalse(UpdatePolicy.newer(0,-1)); assertFalse(UpdatePolicy.newer(1,-1)); assertFalse(UpdatePolicy.newer(-1,-2))
     }
     @Test fun asset() { assertEquals("https://github.com/mishaulbutov1-ctrl/AstroLife/releases/download/build-1001/AstroLife.apk",UpdatePolicy.apkUrl(1001)) }
+    @Test fun releaseManifest() {
+        val h = "a".repeat(64)
+        assertEquals(UpdatePolicy.Release(1010, 1000, h), UpdatePolicy.release(1,"com.astrolife.app","0.3.5",1010,1000,h))
+        for (v in listOf(null, 0, 2, "1", 1.0, true)) assertNull(UpdatePolicy.release(v,"com.astrolife.app","0.3.5",1010,1000,h))
+        assertNull(UpdatePolicy.release(1,"com.other.app","0.3.5",1010,1000,h))
+        assertNull(UpdatePolicy.release(1,"com.astrolife.app","0.3.6",1010,1000,h))
+        for (v in listOf(null, "1010", 1010.0, -1, 0, Long.MAX_VALUE)) assertNull(UpdatePolicy.release(1,"com.astrolife.app","0.3.5",v,1000,h))
+        assertNull(UpdatePolicy.release(1,"com.astrolife.app","0.3.5",1010,"1000",h))
+        assertNull(UpdatePolicy.release(1,"com.astrolife.app","0.3.5",1010,1000,"bad"))
+    }
+    @Test fun manifestRedirects() {
+        assertTrue(UpdatePolicy.manifestUrlAllowed(UpdatePolicy.MANIFEST))
+        assertTrue(UpdatePolicy.manifestUrlAllowed(UpdatePolicy.REPO+"/download/build-1010/update.json"))
+        assertTrue(UpdatePolicy.manifestUrlAllowed("https://release-assets.githubusercontent.com/file?x=y"))
+        for (url in listOf("https://github.com/other/AstroLife/releases/latest/download/update.json", UpdatePolicy.REPO+"/download/build-1010/AstroLife.apk",UpdatePolicy.MANIFEST+"?x=1", "https://evil.example/a", "http://github.com/a", "https://github.com@evil.example/a", "https://github.com.evil.example/a")) assertFalse(url, UpdatePolicy.manifestUrlAllowed(url))
+        assertEquals(UpdatePolicy.REPO+"/tag/build-1010", UpdatePolicy.releasePage(1010))
+    }
 }
