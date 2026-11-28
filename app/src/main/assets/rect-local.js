@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 // Transparent heuristic, not a statistical estimator of birth time.
-const norm=x=>(x%360+360)%360;
+const norm=x=>{let y=x%360;if(y<0){y+=360;return y===360?359.99999999999994:y}return y===0?0:y};
 const rules={marriage:[7],divorce:[7,8],child:[5],move:[4,9],property:[4],income:[2,8],loss:[2,8],business:[2,10],work:[6,10],other:[1,10]};
 const labels={marriage:'Брак',divorce:'Развод',child:'Рождение ребёнка',move:'Переезд',property:'Недвижимость',income:'Доход',loss:'Финансовая потеря',business:'Бизнес',work:'Работа',other:'Другое'};
 const angles=[0,60,90,120,180], names=['соединение','секстиль','квадрат','трин','оппозиция'];

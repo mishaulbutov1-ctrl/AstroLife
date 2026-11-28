@@ -1,0 +1,5 @@
+const test=require('node:test'),assert=require('node:assert/strict');require('../app/src/main/assets/ephemeris-data.js');const A=require('../app/src/main/assets/offline.js');require('../app/src/main/assets/rect-local.js');
+const p={date:'1984-03-03T21:10:00Z',lat:53.119,lon:46.6};
+test('offline chart vs direct ephemeris sample',()=>{let c=A.chart(p);let ref=[343.486665,355.563632,339.213621,316.868368,232.786823,278.288189,226.324952,253.471897,271.178704,211.898860];c.planets.forEach((v,i)=>assert.ok(Math.abs(v.lon-ref[i])<0.02));assert.ok(Math.abs(c.asc-232.161708)<0.02);assert.equal(c.houses.length,12)});
+test('range checks',()=>{assert.throws(()=>A.sky('1949-12-31'));assert.throws(()=>A.sky('2041-01-01'));assert.equal(A.sky('2026-11-27').planets.length,10)});
+test('local rectification',()=>{let r=AstroRect.rectify({...p,birth:'1984-03-04',time:'00:10',zone:'Europe/Moscow',range:30,events:[{date:'2005-01-01',type:'work'},{date:'2010-01-01',type:'move'},{date:'2015-01-01',type:'income'}]},A.sky,d=>A.ascAt(d,p.lat,p.lon));assert.equal(r.original.time,'00:10');assert.ok(r.candidates.length)});
