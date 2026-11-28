@@ -4,7 +4,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.astrolife.app"; minSdk = 26; targetSdk = 36
-        versionCode = (System.getenv("ASTROLIFE_VERSION_CODE") ?: "24").toInt()
+        versionCode = (System.getenv("ASTROLIFE_VERSION_CODE") ?: "25").toInt()
         versionName = "0.3.5"
     }
     val keyFile = System.getenv("ASTROLIFE_KEYSTORE_FILE")

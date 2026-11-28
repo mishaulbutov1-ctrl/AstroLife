@@ -133,25 +133,25 @@ class MainActivity : Activity() {
         setContentView(text)
     }
     private fun setupScreen() {
-        window.statusBarColor = 0xff10132a.toInt(); window.navigationBarColor = 0xff10132a.toInt()
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.setSystemBarsAppearance(0,
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
-        }
         web = WebView(this)
         val root = android.widget.FrameLayout(this)
         root.addView(web, android.widget.FrameLayout.LayoutParams(-1, -1))
         root.setBackgroundColor(0xff10132a.toInt())
+        // Install the decor before touching system bars. PhoneWindow.getInsetsController()
+        // can throw before setContentView, even with a Kotlin safe-call on its result.
         setContentView(root)
-        // Android 15+ edge-to-edge: keep controls outside system bars.
+        window.statusBarColor = 0xff10132a.toInt(); window.navigationBarColor = 0xff10132a.toInt()
+        // Apply insets when the view is attached; no direct access to an uncreated decor.
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout() or android.view.WindowInsets.Type.ime())
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                view.windowInsetsController?.setSystemBarsAppearance(0,
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
                 android.view.WindowInsets.CONSUMED
             }
-            root.requestApplyInsets()
+            window.setDecorFitsSystemWindows(false)
+            root.post { if (root.isAttachedToWindow) root.requestApplyInsets() }
         }
         val loader = WebViewAssetLoader.Builder().addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
         web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true
