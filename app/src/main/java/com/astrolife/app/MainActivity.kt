@@ -17,14 +17,12 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.UUID
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.webkit.*
 import android.speech.tts.TextToSpeech
 import android.media.AudioAttributes
 import java.util.Locale
 import org.json.JSONArray
 import androidx.webkit.WebViewAssetLoader
-import androidx.work.*
 import org.json.JSONObject
 import java.net.URL
 import java.util.concurrent.TimeUnit
@@ -107,7 +105,7 @@ private fun request(base: String, path: String, body: String? = null): String {
 }
 class MainActivity : Activity() {
     private lateinit var web: WebView
-    private lateinit var updater: AppUpdater
+    private var startupReady = false
     private var tts: TextToSpeech? = null
     private val networkExecutor = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(2))
     private val requestLock = Any()
@@ -121,7 +119,20 @@ class MainActivity : Activity() {
     @Volatile private var speechReady = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = TextToSpeech(this) { status -> speechReady = status == TextToSpeech.SUCCESS }
+        try {
+            setupScreen()
+        } catch (e: Exception) { showStartupFailure(e) }
+    }
+    private fun showStartupFailure(e: Exception) {
+        android.util.Log.e("AstroLifeStartup", "Startup failed: " + e.javaClass.name, e)
+        val text = android.widget.TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE); setBackgroundColor(0xff10132a.toInt())
+            setPadding(32, 96, 32, 32); textSize = 18f
+            this.text = "AstroLife: не удалось запустить интерфейс. Не удаляйте данные. Передайте разработчику тип ошибки: " + e.javaClass.simpleName
+        }
+        setContentView(text)
+    }
+    private fun setupScreen() {
         window.statusBarColor = 0xff10132a.toInt(); window.navigationBarColor = 0xff10132a.toInt()
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
@@ -152,23 +163,34 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean = r.url.host != "appassets.androidplatform.net" || r.url.scheme != "https"
         }
         web.addJavascriptInterface(Bridge(), "Native")
-        updater = AppUpdater(this)
         web.loadUrl("$ORIGIN/assets/index.html")
-        web.postDelayed({ if (!isDestroyed && !isFinishing && hasNetwork()) updater.check(false) }, 2500)
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork("sky", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<SkyWorker>(6, TimeUnit.HOURS).setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
     }
     override fun onDestroy() {
         synchronized(requestLock) { destroyed = true; requests.clear() }
         networkExecutor.shutdownNow()
-        if (::updater.isInitialized) updater.close()
         tts?.stop(); tts?.shutdown()
-        web.removeJavascriptInterface("Native")
-        (web.parent as? android.view.ViewGroup)?.removeView(web)
-        web.destroy()
+        if (::web.isInitialized) {
+            web.removeJavascriptInterface("Native")
+            (web.parent as? android.view.ViewGroup)?.removeView(web)
+            web.destroy()
+        }
         super.onDestroy()
     }
     inner class Bridge {
-        @JavascriptInterface fun checkUpdates() { runOnUiThread { if (!isDestroyed && !isFinishing) updater.check(true) } }
+        @JavascriptInterface fun checkUpdates() { runOnUiThread {
+            if (!isDestroyed && !isFinishing) AlertDialog.Builder(this@MainActivity)
+                .setTitle("Обновления временно приостановлены")
+                .setMessage("Выпуск проверяется. Установка обновлений возобновится после проверки безопасности.")
+                .setPositiveButton("OK", null).show()
+        } }
+        @JavascriptInterface fun markReady() { runOnUiThread {
+            if (!startupReady && !isDestroyed && !isFinishing) {
+                startupReady = true
+                android.util.Log.i("AstroLifeStartup", "UI_READY")
+                try { tts = TextToSpeech(this@MainActivity) { status -> speechReady = status == TextToSpeech.SUCCESS } }
+                catch (e: Exception) { android.util.Log.w("AstroLifeStartup", "TTS unavailable", e) }
+            }
+        } }
         @JavascriptInterface fun voices(): String {
             val result = JSONArray()
             if (speechReady) tts?.voices?.filter { !it.isNetworkConnectionRequired }?.sortedBy { it.name }?.forEach { v -> result.put(JSONObject().put("id",v.name).put("name",v.name).put("lang",v.locale.language)) }
@@ -239,23 +261,11 @@ class MainActivity : Activity() {
             result
         }
         @JavascriptInterface fun discardRequest(id: String) { synchronized(requestLock) { requests.remove(id) } }
-        @JavascriptInterface fun notifications(enabled: Boolean) { prefs(this@MainActivity).edit().putBoolean("notify", enabled).apply(); if(enabled && android.os.Build.VERSION.SDK_INT >= 33) runOnUiThread { requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1) } }
+        @JavascriptInterface fun notifications(enabled: Boolean) {
+            prefs(this@MainActivity).edit().putBoolean("notify", false).apply()
+            if (enabled) runOnUiThread { if (!isDestroyed && !isFinishing) AlertDialog.Builder(this@MainActivity).setTitle("Уведомления").setMessage("Фоновые уведомления временно отключены в диагностической сборке.").setPositiveButton("OK", null).show() }
+        }
         @JavascriptInterface fun share(value: String) { runOnUiThread { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), "Поделиться")) } }
         @JavascriptInterface fun clear() { prefs(this@MainActivity).edit().clear().apply() }
-    }
-}
-class SkyWorker(context: Context, params: WorkerParameters): Worker(context, params) {
-    override fun doWork(): Result {
-        val p = prefs(applicationContext); val base = p.getString("base", DEFAULT_API) ?: DEFAULT_API; if(base.isBlank()) return Result.success()
-        return try {
-            p.edit().putString("sky", request(base, "/sky")).apply()
-            val day = java.time.LocalDate.now().toString()
-            if(p.getBoolean("notify", false) && p.getString("notified", "") != day && (android.os.Build.VERSION.SDK_INT < 33 || applicationContext.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)) {
-                val nm = applicationContext.getSystemService(NotificationManager::class.java)
-                nm.createNotificationChannel(NotificationChannel("daily", "Гороскоп", NotificationManager.IMPORTANCE_DEFAULT))
-                val pi = PendingIntent.getActivity(applicationContext, 0, Intent(applicationContext, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                nm.notify(1, Notification.Builder(applicationContext, "daily").setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle("AstroLife").setContentText("Астрономические данные обновлены. Откройте гороскоп.").setContentIntent(pi).setAutoCancel(true).build()); p.edit().putString("notified", day).apply()
-            }; Result.success()
-        } catch(e: Exception) { Result.retry() }
     }
 }
