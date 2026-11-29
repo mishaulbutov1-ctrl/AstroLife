@@ -1,3 +1,36 @@
+name: AstroLife Android security review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - 'release-tools/**'
+      - '.github/workflows/android.yml'
+permissions:
+  contents: read
+concurrency:
+  group: astrolife-security-review
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: JavaScript regression tests
+        run: node --test tests/*.test.cjs
+      - name: Release manifest tests
+        run: python3 -m unittest discover -s release-tools -p 'test_*.py'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4.0.3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
@@ -56,6 +89,8 @@
           set -euo pipefail
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging release-out/AstroLife.apk > release-out/badging.txt
           python3 release-tools/make_manifest.py release-out/badging.txt release-out "$ASTROLIFE_VERSION_CODE"
+          test -s release-out/AstroLife.apk
+          test -s release-out/update.json
       - name: Save candidate for security review only
         uses: actions/upload-artifact@v4
         with:
