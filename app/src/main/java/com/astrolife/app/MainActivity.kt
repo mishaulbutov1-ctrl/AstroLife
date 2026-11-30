@@ -270,6 +270,36 @@ class MainActivity : Activity() {
         catch (_: Exception) { AlertDialog.Builder(this).setMessage("Не найден браузер для открытия GitHub.").setPositiveButton("OK", null).show() }
     }
     inner class Bridge {
+        @JavascriptInterface fun donationAvailable(): Boolean = DonationPolicy.confirmationReady() && DonationPolicy.configuredUrl() != null
+        @JavascriptInterface fun donationConfirmed(): Boolean = DonationPolicy.confirmedForCurrentUser()
+        @JavascriptInterface fun openDonation() { runOnUiThread {
+            if (!updateForeground || isFinishing || isDestroyed) return@runOnUiThread
+            if (!DonationPolicy.confirmationReady()) return@runOnUiThread
+            val url = DonationPolicy.configuredUrl() ?: return@runOnUiThread
+            AlertDialog.Builder(this@MainActivity).setTitle("Добровольная поддержка")
+                .setMessage("Откроется внешняя платёжная страница. Проверьте получателя и сумму перед оплатой. Донат добровольный. После подтверждения платежа станет доступна форма пожеланий и предложений. Астрологические функции остаются бесплатными.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Открыть страницу") { _, _ ->
+                    if (!isFinishing && !isDestroyed && updateForeground) {
+                        try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
+                        catch (_: Exception) { AlertDialog.Builder(this@MainActivity).setMessage("Не найдено приложение для открытия платёжной страницы.").setPositiveButton("OK", null).show() }
+                    }
+                }.show()
+        } }
+        @JavascriptInterface fun feedbackAvailable(): Boolean = FeedbackPolicy.configuredEmail() != null
+        @JavascriptInterface fun openFeedback(topic: String, name: String, email: String, contact: String, text: String) { runOnUiThread {
+            if (!updateForeground || isFinishing || isDestroyed) return@runOnUiThread
+            if (!DonationPolicy.confirmedForCurrentUser()) return@runOnUiThread
+            val recipient = FeedbackPolicy.configuredEmail() ?: return@runOnUiThread
+            val draft = FeedbackPolicy.draft(topic, name, email, contact, text)
+            if (draft == null) {
+                AlertDialog.Builder(this@MainActivity).setMessage("Проверьте текст обращения и контактные данные.").setPositiveButton("OK", null).show()
+                return@runOnUiThread
+            }
+            val uri = android.net.Uri.parse("mailto:" + recipient + "?subject=" + android.net.Uri.encode(draft.subject) + "&body=" + android.net.Uri.encode(draft.body))
+            try { startActivity(Intent(Intent.ACTION_SENDTO, uri)) }
+            catch (_: Exception) { AlertDialog.Builder(this@MainActivity).setMessage("Не найдена почтовая программа. Установите или настройте её, затем повторите попытку.").setPositiveButton("OK", null).show() }
+        } }
         @JavascriptInterface fun checkUpdates() { runOnUiThread { checkForUpdates(true) } }
         @JavascriptInterface fun openAvailableUpdate() { runOnUiThread {
             // Revalidate using the fixed manifest before opening a release that may have been withdrawn.

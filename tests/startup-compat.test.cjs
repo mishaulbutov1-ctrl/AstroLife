@@ -1,0 +1,20 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const dir=process.env.ASTROLIFE_TEST_ASSETS||path.join(__dirname,'../app/src/main/assets');
+const p={name:'Тестовый профиль',birth:'1990-05-01',time:'12:00',zone:'Europe/Moscow',lat:55.75,lon:37.62,city:'Москва'};
+function boot(seed={},options={}){
+ const data=new Map(Object.entries(seed).map(([k,v])=>[k,JSON.stringify(v)])),events={},nodes={};let ready=0;
+ function el(id){return nodes[id]??={value:'',textContent:'',innerHTML:'',disabled:false,querySelectorAll:()=>[],classList:{toggle(){}},prepend(n){this.alert=n},setAttribute(){},replaceChildren(){},append(){}}}
+ const native={isOnline:()=>false,settings:()=>'',loadSession:()=>'',markReady:()=>ready++,donationAvailable:()=>false,donationConfirmed:()=>false,feedbackAvailable:()=>false,voices:()=> '[]'};
+ const sandbox={atob,URL,Native:native,document:{getElementById:el,body:{dataset:{},classList:{toggle(){}}},addEventListener:(k,fn)=>events[k]=fn,createElement:()=>({setAttribute(){}})},localStorage:{getItem:k=>data.get(k)||null,setItem:(k,v)=>{if(options.full&&['charts','skies'].includes(k))throw Error('QuotaExceededError');data.set(k,v)}},navigator:{onLine:false},setTimeout,clearTimeout,setInterval:()=>0,confirm:()=>true,addEventListener(){},scrollTo(){}};
+ sandbox.window=sandbox;vm.createContext(sandbox);
+ if(options.old)vm.runInContext('Object.hasOwn=undefined',sandbox);
+ for(const name of ['core.js','extra.js','ephemeris-data.js','offline.js','rect-local.js','kitchen.js','app.js'])vm.runInContext(fs.readFileSync(path.join(dir,name),'utf8'),sandbox,{filename:name});
+ return {el,data,ready,run:s=>vm.runInContext(s,sandbox),click:a=>events.click({target:{closest:()=>({dataset:{action:a},disabled:false})}})};
+}
+test('cold start with saved profile on WebView without Object.hasOwn',async()=>{let a=boot({profiles:[p],active:0},{old:true});assert.equal(a.ready,1);assert.match(a.el('main').innerHTML,/Главная тема дня/);assert.match(a.el('main').innerHTML,/Вопрос дня/);for(const tab of ['chartPage','calendar','pair','more','pro','kitchen','home'])await a.click(tab);assert.match(a.el('main').innerHTML,/Вопрос себе/);assert.equal(a.run('profile().name'),p.name)});
+test('clean installation without a profile still starts',()=>{let a=boot({}, {old:true});assert.equal(a.ready,1);assert.match(a.el('main').innerHTML,/Создайте свой профиль/);assert.doesNotMatch(a.el('main').innerHTML,/Главная тема дня/)});
+test('full cache storage cannot stop local calculation and does not erase profiles',()=>{let a=boot({profiles:[p],active:0},{full:true});assert.equal(a.ready,1);assert.ok(a.run('natal()'));assert.ok(a.run('sky()'));assert.match(a.el('main').innerHTML,/Главная тема дня/);assert.deepEqual(JSON.parse(a.data.get('profiles')),[p])});
+test('invalid cached data is replaced while profile survives',()=>{let a=boot({profiles:[p],active:42,charts:{bad:{}},skies:['bad']},{old:true});assert.equal(a.ready,1);assert.equal(a.run('profile().name'),p.name);assert.ok(a.run('natal()'));assert.ok(a.run('sky()'))});
+test('invalid timezone does not crash startup or erase profile',()=>{let q={...p,zone:'Invalid/Zone'},a=boot({profiles:[q],active:0},{old:true});assert.equal(a.ready,1);assert.match(a.el('main').innerHTML,/часовой пояс/);assert.deepEqual(JSON.parse(a.data.get('profiles')),[q]);assert.doesNotMatch(a.el('main').innerHTML,/Главная тема дня/)});
+test('donations and feedback remain disabled without confirmation',async()=>{let a=boot({profiles:[p]},{old:true});await a.click('pro');assert.match(a.el('main').innerHTML,/disabled>Поддержать проект/);assert.match(a.el('main').innerHTML,/disabled>Отправить обращение/);assert.doesNotMatch(a.el('main').innerHTML,/feedbackEmail/)});
+test('startup placeholder is visible even if JS cannot parse',()=>{const html=fs.readFileSync(path.join(dir,'index.html'),'utf8');assert.match(html,/<main id="main"><section[^>]*><h3>Запуск AstroLife/);assert.match(html,/Не удаляйте данные приложения/)});
